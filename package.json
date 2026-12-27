@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "verify": "tsx tests/verifyPhysics.ts",
     "verify:catalog": "tsx tests/verifyGameCatalog.ts",
-    "verify:all": "tsx tests/verifyPhysics.ts && tsx tests/verifyGameCatalog.ts",
+    "verify:swipe": "tsx tests/verifySwipeControls.ts",
+    "verify:all": "tsx tests/verifyPhysics.ts && tsx tests/verifyGameCatalog.ts && tsx tests/verifySwipeControls.ts",
     "android:sync": "npm run build && rm -rf android/app/src/main/assets/www && mkdir -p android/app/src/main/assets/www && cp -r dist/* android/app/src/main/assets/www/",
     "apk:build": "bash scripts/build-apk.sh",
     "apk:release": "bash scripts/build-apk.sh --release"

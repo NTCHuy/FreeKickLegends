@@ -65,6 +65,22 @@ body,
   position: fixed;
   inset: 0;
   pointer-events: none;
+  z-index: 10;
+}
+
+.swipe-canvas {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+}
+
+.swipe-only-btn {
+  display: none;
+}
+
+.mode-hidden {
+  display: none !important;
 }
 
 .glass-panel {
@@ -300,6 +316,35 @@ body,
 .scorebug-wrap.goal-scored .sb-score-box {
   border-color: #10b981;
   box-shadow: 0 0 14px rgba(16, 185, 129, 0.45);
+}
+
+.sb-extras {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.sb-pill {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #e2e8f0;
+}
+
+.sb-streak {
+  border-color: rgba(251, 146, 60, 0.55);
+  color: #fdba74;
+}
+
+.sb-wind {
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
 }
 
 /* === Top-Right: Mode Toggle & Lab Drawer === */
@@ -1719,5 +1764,186 @@ input[type='range'] {
   .cw-canvas {
     width: 126px !important;
     height: 126px !important;
+  }
+}
+
+/* === Uncluttered Swipe-to-Kick Mode (Default on Mobile) === */
+.mode-swipe .pro-only-panel,
+.mode-swipe .pro-only-btn,
+.mode-swipe .hud-bottom-center,
+.mode-swipe .contact-widget,
+.mode-swipe .fifa-card-hud {
+  display: none !important;
+}
+
+.mode-swipe .swipe-only-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mode-swipe .nav-row {
+  gap: 3px;
+  padding: 3px;
+}
+
+.mode-swipe .hud-top-left .nav-btn,
+.mode-swipe .hud-top-right .lab-toggle {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.mode-swipe .hud-top-right .swipe-only-btn {
+  min-width: 36px;
+  padding: 6px 9px;
+  font-size: 14px;
+}
+
+.compact-player-pill {
+  appearance: none;
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px 6px 8px;
+  border-radius: 999px;
+  color: #f8fafc;
+  font: 700 11.5px/1 Inter, -apple-system, sans-serif;
+  max-width: 240px;
+  transition: transform 110ms ease, border-color 120ms ease;
+}
+
+.compact-player-pill:active {
+  transform: scale(0.96);
+}
+
+.cpp-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid #ffffff;
+  flex-shrink: 0;
+}
+
+.cpp-ovr {
+  font-size: 12px;
+  font-weight: 900;
+  color: #fde047;
+  font-variant-numeric: tabular-nums;
+}
+
+.cpp-name {
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cpp-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.mode-swipe .goal-banner {
+  bottom: calc(18px + var(--safe-b));
+  padding: 12px 16px;
+}
+
+.mode-swipe .goal-banner .kick-btn,
+.mode-swipe .goal-banner .icon-btn {
+  min-height: 38px;
+  padding: 9px 14px;
+}
+
+.mode-swipe .lab-drawer {
+  width: 256px;
+  max-height: calc(100vh - 64px);
+  max-height: calc(100dvh - 64px);
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+.mode-swipe.banner-open .hud-bottom-left {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.mode-swipe .telemetry-chip {
+  padding: 5px 9px;
+  gap: 7px;
+}
+
+@media (max-height: 520px) {
+  .mode-swipe .hud-top-left,
+  .mode-swipe .hud-top-right {
+    top: calc(8px + var(--safe-t));
+  }
+
+  .mode-swipe .hud-top-left .nav-btn,
+  .mode-swipe .hud-top-right .lab-toggle {
+    min-height: 32px;
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+
+  .mode-swipe .hud-top-right .swipe-only-btn {
+    min-width: 32px;
+    padding: 5px 7px;
+    font-size: 13px;
+  }
+
+  .mode-swipe .scorebug {
+    min-width: 170px;
+    padding: 3px 7px 4px;
+  }
+
+  .mode-swipe .cpp-tag {
+    display: none;
+  }
+
+  .mode-swipe .goal-banner {
+    bottom: calc(12px + var(--safe-b));
+    padding: 10px 14px;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 720px) and (orientation: portrait) {
+  .mode-swipe .hud-top-left,
+  .mode-swipe .hud-top-right {
+    top: calc(8px + var(--safe-t));
+  }
+
+  .mode-swipe .hud-top-left .nav-btn,
+  .mode-swipe .hud-top-right .lab-toggle {
+    min-height: 32px;
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+
+  .mode-swipe .hud-top-right .swipe-only-btn {
+    min-width: 32px;
+    padding: 5px 7px;
+    font-size: 13px;
+  }
+
+  .mode-swipe .scorebug-wrap {
+    top: calc(48px + var(--safe-t));
+  }
+
+  .mode-swipe .cpp-tag {
+    display: none;
+  }
+
+  .mode-swipe .goal-banner {
+    bottom: calc(20px + var(--safe-b));
   }
 }

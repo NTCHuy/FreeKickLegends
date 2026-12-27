@@ -15,6 +15,7 @@ import { HudPlayerCard } from './playerCard';
 import { BroadcastScorebug } from './scorebug';
 
 export type GameMode = 'levels' | 'lab';
+export type ControlMode = 'swipe' | 'pro';
 
 export interface ShotTelemetry {
   launchSpeedKmh: number;
@@ -53,6 +54,7 @@ export interface HudCallbacks {
   onLabChange: (settings: LabSettings) => void;
   onOpenCatalog: (tab: CatalogTab) => void;
   onModeChange: (mode: GameMode) => void;
+  onControlModeChange: (mode: ControlMode) => void;
   onHintPulse: () => void;
 }
 
@@ -64,10 +66,18 @@ export class SimulatorHud {
   readonly scorebug: BroadcastScorebug;
   readonly playerCard: HudPlayerCard;
 
+  private readonly root: HTMLElement;
   private readonly gameplayLayer: HTMLElement;
   private readonly camButtons: Map<CameraMode, HTMLButtonElement> = new Map();
+  private readonly drawerCamButtons: Map<CameraMode, HTMLButtonElement> = new Map();
+  private readonly controlButtons: Map<ControlMode, HTMLButtonElement> = new Map();
+  private readonly drawerModeButtons: Map<GameMode, HTMLButtonElement> = new Map();
   private readonly replayBtn: HTMLButtonElement;
+  private readonly swipeReplayBtn: HTMLButtonElement;
+  private readonly swipeResetBtn: HTMLButtonElement;
+  private readonly swipeHintBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly drawerMuteBtn: HTMLButtonElement;
   private readonly kickBtn: HTMLButtonElement;
   private readonly quickRetryBtn: HTMLButtonElement;
   private readonly hintBtn: HTMLButtonElement;
@@ -76,6 +86,7 @@ export class SimulatorHud {
   private readonly powerFill: HTMLElement;
   private readonly powerVal: HTMLElement;
   private readonly powerSlider: HTMLInputElement;
+  private readonly compactPlayerPill: HTMLButtonElement;
 
   private readonly telemetryChip: HTMLElement;
   private readonly outcomeBadge: HTMLElement;
@@ -93,6 +104,7 @@ export class SimulatorHud {
 
   private labSettings: LabSettings;
   private mode: GameMode = 'levels';
+  private controlMode: ControlMode = 'pro';
   private readonly callbacks: HudCallbacks;
 
   constructor(
@@ -102,6 +114,7 @@ export class SimulatorHud {
     initialPower: number,
     callbacks: HudCallbacks
   ) {
+    this.root = root;
     this.labSettings = { ...initialLab };
     this.callbacks = callbacks;
 
@@ -123,20 +136,27 @@ export class SimulatorHud {
 
     const playersBtn = document.createElement('button');
     playersBtn.type = 'button';
-    playersBtn.className = 'icon-btn nav-btn';
+    playersBtn.className = 'icon-btn nav-btn pro-only-btn';
     playersBtn.textContent = 'Players';
     playersBtn.addEventListener('click', () => callbacks.onOpenCatalog('players'));
 
     this.collectionBtn = document.createElement('button');
     this.collectionBtn.type = 'button';
     this.collectionBtn.className = 'icon-btn nav-btn collection-pill';
-    this.collectionBtn.textContent = `Collection 0/${SCENARIOS.length}`;
+    this.collectionBtn.textContent = `★ 0/${SCENARIOS.length}`;
     this.collectionBtn.addEventListener('click', () => callbacks.onOpenCatalog('collection'));
 
-    navBar.append(levelsBtn, playersBtn, this.collectionBtn);
+    this.swipeHintBtn = document.createElement('button');
+    this.swipeHintBtn.type = 'button';
+    this.swipeHintBtn.className = 'icon-btn nav-btn hint-btn swipe-only-btn';
+    this.swipeHintBtn.textContent = 'Guide';
+    this.swipeHintBtn.setAttribute('aria-label', 'Show curve guide');
+    this.swipeHintBtn.addEventListener('click', () => callbacks.onHintPulse());
+
+    navBar.append(levelsBtn, playersBtn, this.collectionBtn, this.swipeHintBtn);
 
     const actionBar = document.createElement('div');
-    actionBar.className = 'action-row glass-panel';
+    actionBar.className = 'action-row glass-panel pro-only-panel';
 
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
@@ -166,7 +186,7 @@ export class SimulatorHud {
     actionBar.append(resetBtn, this.replayBtn, this.hintBtn, this.muteBtn);
 
     const camBar = document.createElement('div');
-    camBar.className = 'segmented glass-panel cam-bar';
+    camBar.className = 'segmented glass-panel cam-bar pro-only-panel';
     const cams: [CameraMode, string][] = [
       [1, '1 Behind'],
       [2, '2 TV'],
@@ -197,12 +217,26 @@ export class SimulatorHud {
 
     this.modeBtn = document.createElement('button');
     this.modeBtn.type = 'button';
-    this.modeBtn.className = 'lab-toggle glass-panel';
+    this.modeBtn.className = 'lab-toggle glass-panel pro-only-panel';
     this.modeBtn.textContent = 'Free Lab';
     this.modeBtn.addEventListener('click', () => {
       const next: GameMode = this.mode === 'levels' ? 'lab' : 'levels';
       callbacks.onModeChange(next);
     });
+
+    this.swipeResetBtn = document.createElement('button');
+    this.swipeResetBtn.type = 'button';
+    this.swipeResetBtn.className = 'lab-toggle glass-panel swipe-only-btn';
+    this.swipeResetBtn.textContent = '↺';
+    this.swipeResetBtn.setAttribute('aria-label', 'Reset ball');
+    this.swipeResetBtn.addEventListener('click', () => callbacks.onReset());
+
+    this.swipeReplayBtn = document.createElement('button');
+    this.swipeReplayBtn.type = 'button';
+    this.swipeReplayBtn.className = 'lab-toggle glass-panel swipe-only-btn hidden';
+    this.swipeReplayBtn.textContent = '▶';
+    this.swipeReplayBtn.setAttribute('aria-label', 'Replay shot');
+    this.swipeReplayBtn.addEventListener('click', () => callbacks.onReplayToggle());
 
     this.labToggleBtn = document.createElement('button');
     this.labToggleBtn.type = 'button';
@@ -212,7 +246,7 @@ export class SimulatorHud {
 
     this.labDrawer = document.createElement('aside');
     this.labDrawer.className = 'lab-drawer glass-panel collapsed';
-    this.labDrawer.setAttribute('aria-label', 'Physics tuning');
+    this.labDrawer.setAttribute('aria-label', 'Settings and physics tuning');
 
     this.labToggleBtn.addEventListener('click', () => {
       const isCollapsed = this.labDrawer.classList.toggle('collapsed');
@@ -220,11 +254,12 @@ export class SimulatorHud {
       this.labToggleBtn.textContent = isCollapsed ? 'Tune ▾' : 'Tune ▴';
     });
 
-    const { windReadout, densityReadout } = this.populateLabDrawer(this.labDrawer);
+    const { windReadout, densityReadout, drawerMuteBtn } = this.populateLabDrawer(this.labDrawer);
     this.windReadout = windReadout;
     this.densityReadout = densityReadout;
+    this.drawerMuteBtn = drawerMuteBtn;
 
-    topRightRow.append(this.modeBtn, this.labToggleBtn);
+    topRightRow.append(this.swipeReplayBtn, this.swipeResetBtn, this.modeBtn, this.labToggleBtn);
     topRight.append(topRightRow, this.labDrawer);
 
     // === Bottom-Left: FIFA Player Card + Compact Post-Shot Telemetry ===
@@ -266,6 +301,13 @@ export class SimulatorHud {
     this.playerCard = new HudPlayerCard(bottomLeft, () => {
       callbacks.onOpenCatalog('players');
     });
+
+    this.compactPlayerPill = document.createElement('button');
+    this.compactPlayerPill.type = 'button';
+    this.compactPlayerPill.className = 'compact-player-pill glass-panel swipe-only-btn';
+    this.compactPlayerPill.setAttribute('aria-label', 'Player card');
+    this.compactPlayerPill.addEventListener('click', () => callbacks.onOpenCatalog('players'));
+    bottomLeft.appendChild(this.compactPlayerPill);
 
     // === Bottom-Center: Power Bar & Kick Trigger ===
     const bottomCenter = document.createElement('div');
@@ -353,6 +395,7 @@ export class SimulatorHud {
   private populateLabDrawer(drawer: HTMLElement): {
     windReadout: HTMLElement;
     densityReadout: HTMLElement;
+    drawerMuteBtn: HTMLButtonElement;
   } {
     const addSection = (
       label: string,
@@ -402,6 +445,54 @@ export class SimulatorHud {
       }
       return wrap;
     };
+
+    // 0a. Controls toggle (Swipe vs Pro) + Sound toggle
+    const ctrlWrap = document.createElement('div');
+    ctrlWrap.className = 'inline-controls';
+    const ctrlSeg = makeSeg<ControlMode>(
+      [
+        ['swipe', 'Swipe'],
+        ['pro', 'Pro'],
+      ],
+      this.controlMode,
+      (v) => {
+        this.setControlMode(v);
+        this.callbacks.onControlModeChange(v);
+      },
+      this.controlButtons
+    );
+    const drawerMuteBtn = document.createElement('button');
+    drawerMuteBtn.type = 'button';
+    drawerMuteBtn.className = 'toggle-chip active';
+    drawerMuteBtn.textContent = 'SFX';
+    drawerMuteBtn.addEventListener('click', () => this.callbacks.onMuteToggle());
+    ctrlWrap.append(ctrlSeg, drawerMuteBtn);
+    addSection('Controls', ctrlWrap);
+
+    // 0b. Game Mode (Levels / Free Lab) + Camera angle (handy on mobile when top bars are slim)
+    const modeSeg = makeSeg<GameMode>(
+      [
+        ['levels', 'Levels'],
+        ['lab', 'Free Lab'],
+      ],
+      this.mode,
+      (v) => this.callbacks.onModeChange(v),
+      this.drawerModeButtons
+    );
+    addSection('Mode', modeSeg);
+
+    const drawerCamSeg = makeSeg<CameraMode>(
+      [
+        [1, 'Behind'],
+        [2, 'TV'],
+        [3, 'Follow'],
+        [4, 'Orbit'],
+      ],
+      1,
+      (v) => this.callbacks.onCameraChange(v),
+      this.drawerCamButtons
+    );
+    addSection('Camera', drawerCamSeg);
 
     // 1. Spot Presets (Lab mode)
     const spotSelect = document.createElement('div');
@@ -613,7 +704,7 @@ export class SimulatorHud {
     );
     addSection('Speed', speedSeg);
 
-    return { windReadout, densityReadout };
+    return { windReadout, densityReadout, drawerMuteBtn };
   }
 
   private emitLab(): void {
@@ -624,12 +715,35 @@ export class SimulatorHud {
     this.gameplayLayer.classList.toggle('hidden', !visible);
   }
 
+  setPostGoalBannerOpen(open: boolean): void {
+    this.gameplayLayer.classList.toggle('banner-open', open);
+  }
+
+  setControlMode(mode: ControlMode): void {
+    this.controlMode = mode;
+    this.root.classList.toggle('mode-swipe', mode === 'swipe');
+    this.gameplayLayer.classList.toggle('mode-swipe', mode === 'swipe');
+    for (const [m, b] of this.controlButtons) {
+      b.classList.toggle('active', m === mode);
+    }
+    this.updateCollectionLabel();
+  }
+
+  getControlMode(): ControlMode {
+    return this.controlMode;
+  }
+
   setMode(mode: GameMode): void {
     this.mode = mode;
     this.modeBtn.textContent = mode === 'levels' ? 'Free Lab' : 'Levels';
+    for (const [m, b] of this.drawerModeButtons) {
+      b.classList.toggle('active', m === mode);
+    }
     this.scorebug.setVisible(mode === 'levels');
     this.playerCard.setVisible(mode === 'levels');
+    this.compactPlayerPill.classList.toggle('mode-hidden', mode !== 'levels');
     this.hintBtn.classList.toggle('hidden', mode !== 'levels');
+    this.swipeHintBtn.classList.toggle('mode-hidden', mode !== 'levels');
     for (const row of this.labOnlyRows) {
       row.classList.toggle('hidden', mode !== 'lab');
     }
@@ -648,14 +762,33 @@ export class SimulatorHud {
   setScenarioHeader(scenario: FreeKickScenario, player: PlayerProfile, kickerKit: TeamKit): void {
     this.scorebug.setScenario(scenario);
     this.playerCard.update(player, kickerKit);
+    this.compactPlayerPill.innerHTML = `
+      <span class="cpp-swatch" style="background:${kickerKit.primary};border-color:${kickerKit.secondary}"></span>
+      <span class="cpp-ovr">${player.ovr}</span>
+      <span class="cpp-name">${player.cardName}</span>
+      <span class="cpp-tag">${player.signatureTag}</span>
+    `;
+  }
+
+  private lastCollectionCount = 0;
+
+  private updateCollectionLabel(): void {
+    this.collectionBtn.textContent =
+      this.controlMode === 'swipe'
+        ? `★ ${this.lastCollectionCount}/${SCENARIOS.length}`
+        : `Collection ${this.lastCollectionCount}/${SCENARIOS.length}`;
   }
 
   setCollectionCount(count: number): void {
-    this.collectionBtn.textContent = `Collection ${count}/${SCENARIOS.length}`;
+    this.lastCollectionCount = count;
+    this.updateCollectionLabel();
   }
 
   setActiveCamera(mode: CameraMode): void {
     for (const [m, btn] of this.camButtons) {
+      btn.classList.toggle('active', m === mode);
+    }
+    for (const [m, btn] of this.drawerCamButtons) {
       btn.classList.toggle('active', m === mode);
     }
   }
@@ -671,11 +804,17 @@ export class SimulatorHud {
     this.replayBtn.disabled = !available;
     this.replayBtn.classList.toggle('active', playing);
     this.replayBtn.textContent = playing ? 'Live' : 'Replay';
+    this.swipeReplayBtn.classList.toggle('hidden', !available);
+    this.swipeReplayBtn.classList.toggle('active', playing);
+    this.swipeReplayBtn.textContent = playing ? '■' : '▶';
+    this.swipeReplayBtn.setAttribute('aria-label', playing ? 'Stop replay' : 'Replay shot');
   }
 
   setMuted(muted: boolean): void {
     this.muteBtn.textContent = muted ? 'Muted' : 'SFX';
     this.muteBtn.classList.toggle('muted', muted);
+    this.drawerMuteBtn.textContent = muted ? 'Muted' : 'SFX';
+    this.drawerMuteBtn.classList.toggle('active', !muted);
   }
 
   setKickEnabled(enabled: boolean): void {

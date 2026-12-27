@@ -17,6 +17,9 @@ export class BroadcastScorebug {
   private readonly awayStripe: HTMLElement;
   private readonly clockEl: HTMLElement;
   private readonly goalFlash: HTMLElement;
+  private readonly extrasRow: HTMLElement;
+  private readonly streakChip: HTMLElement;
+  private readonly windChip: HTMLElement;
 
   private scenario: FreeKickScenario | null = null;
 
@@ -80,7 +83,18 @@ export class BroadcastScorebug {
     this.goalFlash.textContent = 'GOAL!';
 
     bar.append(meta, row, this.goalFlash);
-    this.el.appendChild(bar);
+
+    this.extrasRow = document.createElement('div');
+    this.extrasRow.className = 'sb-extras hidden';
+
+    this.streakChip = document.createElement('span');
+    this.streakChip.className = 'sb-pill sb-streak hidden';
+
+    this.windChip = document.createElement('span');
+    this.windChip.className = 'sb-pill sb-wind hidden';
+
+    this.extrasRow.append(this.streakChip, this.windChip);
+    this.el.append(bar, this.extrasRow);
     parent.appendChild(this.el);
   }
 
@@ -116,6 +130,44 @@ export class BroadcastScorebug {
     this.awayScoreEl.textContent = String(after[1]);
     this.goalFlash.classList.remove('hidden');
     this.el.classList.add('goal-scored');
+  }
+
+  private syncExtrasVisibility(): void {
+    const anyVisible =
+      !this.streakChip.classList.contains('hidden') ||
+      !this.windChip.classList.contains('hidden');
+    this.extrasRow.classList.toggle('hidden', !anyVisible);
+  }
+
+  setStreak(streak: number): void {
+    if (streak >= 2) {
+      this.streakChip.textContent = `🔥 ${streak}`;
+      this.streakChip.classList.remove('hidden');
+    } else {
+      this.streakChip.classList.add('hidden');
+    }
+    this.syncExtrasVisibility();
+  }
+
+  setWind(speedMs: number, angleDeg: number): void {
+    if (speedMs < 0.4) {
+      this.windChip.classList.add('hidden');
+      this.syncExtrasVisibility();
+      return;
+    }
+    // angleDeg: 0 = tailwind (up toward goal), 90 = right, -90 = left, 180 = headwind
+    const norm = ((angleDeg % 360) + 360) % 360;
+    let arrow = '↑';
+    if (norm >= 22.5 && norm < 67.5) arrow = '↗';
+    else if (norm >= 67.5 && norm < 112.5) arrow = '→';
+    else if (norm >= 112.5 && norm < 157.5) arrow = '↘';
+    else if (norm >= 157.5 && norm < 202.5) arrow = '↓';
+    else if (norm >= 202.5 && norm < 247.5) arrow = '↙';
+    else if (norm >= 247.5 && norm < 292.5) arrow = '←';
+    else if (norm >= 292.5 && norm < 337.5) arrow = '↖';
+    this.windChip.textContent = `${arrow} ${speedMs.toFixed(0)} m/s`;
+    this.windChip.classList.remove('hidden');
+    this.syncExtrasVisibility();
   }
 
   resetGoalState(): void {

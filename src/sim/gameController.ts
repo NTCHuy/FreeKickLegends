@@ -45,8 +45,9 @@ import { Vec3, clamp, cloneV3, cross, len, normalize, sub, v3 } from '../physics
 import { CameraController, CameraMode } from '../render/cameraController';
 import { SimulatorScene, SplitCameraAngle } from '../render/scene';
 import { ContactWidgetState } from '../ui/contactWidget';
-import { GameMode, LabSettings, ShotTelemetry, SimulatorHud } from '../ui/hud';
+import { ControlMode, GameMode, LabSettings, ShotTelemetry, SimulatorHud } from '../ui/hud';
 import { GameOverlays, PostGoalSummary } from '../ui/overlays';
+import { SwipeOverlay } from '../ui/swipeOverlay';
 import { ReplayFrame, ReplayRecorder } from './replay';
 import {
   ShotSimulationSummary,
@@ -54,6 +55,13 @@ import {
   evaluateReplicationScore,
   simulateScenarioShot,
 } from './scenarioPhysics';
+import {
+  GoalScreenProjection,
+  SolvedSwipeKick,
+  SwipePoint,
+  buildGhostSwipePoints,
+  solveSwipeKick,
+} from './swipeKick';
 import { ProgressStore } from './storage';
 
 interface ActiveSplitSession {
@@ -77,8 +85,10 @@ export class FreeKickController {
   private readonly store: ProgressStore;
   private readonly hud: SimulatorHud;
   private readonly overlays: GameOverlays;
+  private readonly swipeOverlay: SwipeOverlay;
 
   private mode: GameMode = 'levels';
+  private controlMode: ControlMode = 'pro';
   private activeScenario: FreeKickScenario;
   private activeRefSim: ShotSimulationSummary | null = null;
   private readonly refSimCache = new Map<string, ShotSimulationSummary>();
@@ -119,6 +129,10 @@ export class FreeKickController {
   private powerBeforeCharge = 0.76;
 
   private draggingAim = false;
+  private activeSwipePointerId: number | null = null;
+  private swipePoints: SwipePoint[] = [];
+  private swipeDirty = false;
+  private wasNearStar = false;
   private shotState: 'ready' | 'flight' = 'ready';
   private accumulator = 0;
   private lastRafMs = 0;
@@ -185,11 +199,15 @@ export class FreeKickController {
       onLabChange: (settings) => this.applyLabSettings(settings),
       onOpenCatalog: (tab) => {
         this.cancelCharge();
+        this.cancelSwipe();
         this.overlays.openCatalog(tab, null, this.activeScenario.id);
       },
       onModeChange: (m) => this.setGameMode(m),
+      onControlModeChange: (cm) => this.setControlMode(cm, true),
       onHintPulse: () => this.applyAimHint(),
     });
+
+    this.swipeOverlay = new SwipeOverlay(hudHost);
 
     this.overlays = new GameOverlays(hudHost, this.store, {
       onSelectScenario: (id) => {
@@ -225,7 +243,12 @@ export class FreeKickController {
     });
 
     this.hud.setCollectionCount(this.store.getCollectedCount());
+    this.hud.scorebug.setStreak(this.store.getState().currentStreak);
     this.hud.setMode('levels');
+    const savedControl = this.store.getSavedControlMode();
+    const initialControl: ControlMode =
+      savedControl ?? (this.detectMobileControlDefault() ? 'swipe' : 'pro');
+    this.setControlMode(initialControl, false);
     this.loadScenario(this.activeScenario);
     this.bindInputs();
 
@@ -235,6 +258,177 @@ export class FreeKickController {
 
     this.lastRafMs = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private detectMobileControlDefault(): boolean {
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const hasTouch = 'ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0;
+    const compact = window.innerHeight <= 540 || window.innerWidth <= 920;
+    return coarse || (hasTouch && compact) || window.innerHeight <= 520;
+  }
+
+  private vibrate(pattern: number | number[]): void {
+    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+    try {
+      navigator.vibrate(pattern);
+    } catch {
+      // Ignore on browsers that block vibration
+    }
+  }
+
+  private setControlMode(next: ControlMode, persist = false): void {
+    this.controlMode = next;
+    if (persist) {
+      this.store.setSavedControlMode(next);
+    }
+    this.cancelSwipe();
+    this.cancelCharge();
+    this.draggingAim = false;
+
+    const isSwipe = next === 'swipe';
+    this.hud.setControlMode(next);
+    this.swipeOverlay.setEnabled(isSwipe && !this.splitSession);
+    this.camCtrl.setSwipeFraming(isSwipe);
+    this.applyResponsiveFov();
+
+    if (this.camCtrl.getMode() === 1 && this.shotState === 'ready') {
+      this.camCtrl.snapBehindBall(this.spotPos);
+    }
+    if (this.shotState === 'ready') {
+      this.updatePreKickPreview();
+    }
+  }
+
+  private applyResponsiveFov(): void {
+    if (this.controlMode === 'swipe') {
+      const w = this.simScene.renderer.domElement.parentElement?.clientWidth ?? window.innerWidth;
+      const h = this.simScene.renderer.domElement.parentElement?.clientHeight ?? window.innerHeight;
+      // Tighter heroic framing on mobile landscape; slightly wider on narrow portrait so both posts fit cleanly
+      this.simScene.setFov(w >= h ? 45 : 54);
+    } else {
+      this.simScene.setFov(52);
+    }
+  }
+
+  private computeGoalScreenProjection(): GoalScreenProjection {
+    const useBehindFallback = this.camCtrl.getMode() === 2;
+    const project = (pos: Vec3) => {
+      if (useBehindFallback) {
+        const pose = this.camCtrl.getBehindBallPose(this.spotPos);
+        return this.simScene.projectWorldFromPose(pos, pose.pos, pose.lookAt);
+      }
+      return this.simScene.projectWorldToScreen(pos);
+    };
+
+    let ballP = project(this.spotPos);
+    let centerP = project(v3(0, 1.22, 0));
+    let leftP = project(v3(-3.66, 1.22, 0));
+    let rightP = project(v3(3.66, 1.22, 0));
+    let barP = project(v3(0, 2.44, 0));
+    let groundP = project(v3(0, 0, 0));
+
+    // Guard against collapsed/inverted goalposts in any alternate camera angle
+    if (!useBehindFallback && rightP.x - leftP.x < 36) {
+      const pose = this.camCtrl.getBehindBallPose(this.spotPos);
+      ballP = this.simScene.projectWorldFromPose(this.spotPos, pose.pos, pose.lookAt);
+      centerP = this.simScene.projectWorldFromPose(v3(0, 1.22, 0), pose.pos, pose.lookAt);
+      leftP = this.simScene.projectWorldFromPose(v3(-3.66, 1.22, 0), pose.pos, pose.lookAt);
+      rightP = this.simScene.projectWorldFromPose(v3(3.66, 1.22, 0), pose.pos, pose.lookAt);
+      barP = this.simScene.projectWorldFromPose(v3(0, 2.44, 0), pose.pos, pose.lookAt);
+      groundP = this.simScene.projectWorldFromPose(v3(0, 0, 0), pose.pos, pose.lookAt);
+    }
+
+    return {
+      ball: { x: ballP.x, y: ballP.y },
+      goalCenter: { x: centerP.x, y: centerP.y },
+      leftPost: { x: leftP.x, y: leftP.y },
+      rightPost: { x: rightP.x, y: rightP.y },
+      crossbarY: barP.y,
+      groundY: groundP.y,
+    };
+  }
+
+  private getActivePreferredFoot(): 'right' | 'left' {
+    if (this.mode === 'levels') {
+      return getPlayerById(this.activeScenario.playerId).preferredFoot;
+    }
+    return 'right';
+  }
+
+  private cancelSwipe(): void {
+    this.activeSwipePointerId = null;
+    this.swipePoints = [];
+    this.swipeDirty = false;
+    this.wasNearStar = false;
+    this.swipeOverlay.clearActiveSwipe();
+    if (this.controlMode === 'swipe' && this.shotState === 'ready') {
+      this.simScene.visualAids.setReticle(this.aimTarget, false);
+      this.simScene.visualAids.setPreviewArc([], false);
+    }
+  }
+
+  private evaluateActiveSwipe(): SolvedSwipeKick | null {
+    if (this.swipePoints.length < 2) {
+      this.wasNearStar = false;
+      this.swipeOverlay.updateSwipe(this.swipePoints, null, false);
+      this.simScene.visualAids.setReticle(this.aimTarget, false);
+      this.simScene.visualAids.setPreviewArc([], false);
+      return null;
+    }
+
+    const parent = this.simScene.renderer.domElement.parentElement;
+    const viewport = {
+      width: parent?.clientWidth ?? window.innerWidth,
+      height: parent?.clientHeight ?? window.innerHeight,
+    };
+    const proj = this.computeGoalScreenProjection();
+    const solved = solveSwipeKick(
+      this.swipePoints,
+      viewport,
+      proj,
+      this.spotPos,
+      this.getActivePreferredFoot(),
+      this.env
+    );
+
+    if (solved.analysis.valid) {
+      this.contact = solved.analysis.contact;
+      this.aimTarget = solved.aimTarget;
+      this.power = solved.analysis.power;
+
+      const reticlePos = solved.previewLanding;
+      const nearStar =
+        this.mode === 'levels' &&
+        Math.hypot(
+          reticlePos.x - this.activeScenario.targetStarPos.x,
+          reticlePos.y - this.activeScenario.targetStarPos.y
+        ) <= 0.88;
+
+      if (nearStar && !this.wasNearStar) {
+        this.vibrate(6);
+      }
+      this.wasNearStar = nearStar;
+
+      this.swipeOverlay.updateSwipe(this.swipePoints, solved.analysis, nearStar);
+      this.simScene.visualAids.setReticle(reticlePos, true, nearStar);
+
+      if (this.lab.previewMode !== 'off') {
+        const params = this.buildKickParams(this.power);
+        const previewDuration = this.lab.previewMode === 'full' ? 1.55 : 0.62;
+        const pts = simulatePreviewArc(this.spotPos, params, this.env, previewDuration, 5);
+        this.simScene.visualAids.setPreviewArc(pts, true);
+      } else {
+        this.simScene.visualAids.setPreviewArc([], false);
+      }
+    } else {
+      this.wasNearStar = false;
+      this.swipeOverlay.updateSwipe(this.swipePoints, solved.analysis, false);
+      this.simScene.visualAids.setReticle(this.aimTarget, false);
+      this.simScene.visualAids.setPreviewArc([], false);
+    }
+
+    return solved;
   }
 
   private handleBackPress(): boolean {
@@ -248,6 +442,7 @@ export class FreeKickController {
     }
     if (this.overlays.isPostGoalBannerVisible()) {
       this.overlays.hidePostGoalBanner();
+      this.hud.setPostGoalBannerOpen(false);
       this.resetShot();
       return true;
     }
@@ -271,6 +466,7 @@ export class FreeKickController {
     this.clearPendingGoalBanner();
     this.lastPostGoalSummary = null;
     this.overlays.hidePostGoalBanner();
+    this.hud.setPostGoalBannerOpen(false);
     this.mode = nextMode;
     this.hud.setMode(nextMode);
 
@@ -296,6 +492,7 @@ export class FreeKickController {
     this.clearPendingGoalBanner();
     this.lastPostGoalSummary = null;
     this.overlays.hidePostGoalBanner();
+    this.hud.setPostGoalBannerOpen(false);
     this.activeScenario = scenario;
     this.store.setLastScenario(scenario.id);
     this.levelAttempts = 0;
@@ -331,6 +528,8 @@ export class FreeKickController {
 
     // Sync HUD scorebug, FIFA player card, 3D jerseys, and golden star target
     this.hud.setScenarioHeader(scenario, player, kickerKit);
+    this.hud.scorebug.setWind(scenario.atmosphere.windSpeed, scenario.atmosphere.windAngleDeg);
+    this.swipeOverlay.clearGhostCurve();
     this.simScene.applyMatchAppearance(
       kickerKit,
       defenderKit,
@@ -358,11 +557,53 @@ export class FreeKickController {
   }
 
   /**
-   * Gentle one-tap hint: aligns contact/surface and nudges aim toward the real-life trajectory
-   * without firing automatically (player still fine-tunes & executes the kick).
+   * Gentle one-tap hint:
+   * - In Swipe Mode: draws an animated golden ghost swipe curve matching the real iconic shot.
+   * - In Pro Mode: aligns contact/surface and nudges manual aim toward the real-life trajectory.
    */
   private applyAimHint(): void {
-    if (this.mode !== 'levels' || this.shotState !== 'ready') return;
+    if (this.mode !== 'levels') return;
+    if (this.controlMode === 'swipe') {
+      if (this.replay.isPlaying()) {
+        this.replay.stopPlayback();
+        this.hud.setReplayState(this.replay.hasRecording(), false);
+        if (this.camCtrl.getMode() === 1) {
+          this.camCtrl.snapBehindBall(this.spotPos);
+        }
+      }
+      if (this.shotState !== 'ready') {
+        if (this.outcome === 'PENDING') return;
+        this.resetShot();
+      }
+      const refSim = this.activeRefSim ?? this.getOrComputeReferenceSim(this.activeScenario);
+      const parent = this.simScene.renderer.domElement.parentElement;
+      const viewport = {
+        width: parent?.clientWidth ?? window.innerWidth,
+        height: parent?.clientHeight ?? window.innerHeight,
+      };
+      const proj = this.computeGoalScreenProjection();
+      const useBehindFallback = this.camCtrl.getMode() === 2;
+      const projectPt = (p: Vec3) => {
+        if (useBehindFallback) {
+          const pose = this.camCtrl.getBehindBallPose(this.spotPos);
+          return this.simScene.projectWorldFromPose(p, pose.pos, pose.lookAt);
+        }
+        return this.simScene.projectWorldToScreen(p);
+      };
+      const ghostPts = buildGhostSwipePoints(
+        this.spotPos,
+        this.activeScenario.targetStarPos,
+        refSim.ribbon,
+        viewport,
+        proj,
+        projectPt
+      );
+      this.swipeOverlay.showGhostCurve(ghostPts, 3.6);
+      this.vibrate(10);
+      return;
+    }
+
+    if (this.shotState !== 'ready') return;
     const rk = this.activeScenario.referenceKick;
     this.contact = {
       strikeOffset: { ...rk.strikeOffset },
@@ -385,16 +626,46 @@ export class FreeKickController {
     const dom = this.simScene.renderer.domElement;
 
     dom.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
       if (
         this.splitSession ||
         this.overlays.isCatalogOpen() ||
         this.camCtrl.getMode() === 4 ||
-        this.shotState !== 'ready' ||
         this.replay.isPlaying()
       ) {
         return;
       }
+
+      // Tap pitch to collapse open Tune drawer cleanly instead of firing/aiming
+      if (this.hud.isLabDrawerOpen()) {
+        this.hud.collapseLabDrawer();
+        return;
+      }
+
+      if (this.controlMode === 'swipe') {
+        if (this.overlays.isPostGoalBannerVisible()) return;
+        if (this.activeSwipePointerId !== null) return;
+
+        // Instant retry: starting a swipe after a miss/wall/save/post (or Free Lab goal) resets immediately!
+        if (this.shotState === 'flight') {
+          if (this.outcome === 'PENDING') return;
+          if (this.outcome === 'GOAL' && this.mode === 'levels') return;
+          this.resetShot();
+        }
+        if (this.shotState !== 'ready') return;
+
+        this.activeSwipePointerId = ev.pointerId;
+        try {
+          dom.setPointerCapture(ev.pointerId);
+        } catch {
+          // Safe fallback if pointer capture unavailable
+        }
+        this.swipePoints = [{ x: ev.clientX, y: ev.clientY, t: performance.now() }];
+        this.swipeDirty = true;
+        return;
+      }
+
+      if (this.shotState !== 'ready') return;
       this.draggingAim = true;
       dom.setPointerCapture(ev.pointerId);
       const yOffset = ev.pointerType === 'touch' ? -36 : 0;
@@ -402,20 +673,80 @@ export class FreeKickController {
     });
 
     dom.addEventListener('pointermove', (ev) => {
+      if (this.controlMode === 'swipe') {
+        if (ev.pointerId !== this.activeSwipePointerId) return;
+        const last = this.swipePoints[this.swipePoints.length - 1];
+        if (!last || Math.hypot(ev.clientX - last.x, ev.clientY - last.y) >= 2.0) {
+          this.swipePoints.push({ x: ev.clientX, y: ev.clientY, t: performance.now() });
+          if (this.swipePoints.length > 180) {
+            // Keep memory bounded while preserving start and smooth curve shape
+            this.swipePoints.splice(1, 1);
+          }
+          this.swipeDirty = true;
+        }
+        return;
+      }
+
       if (!this.draggingAim) return;
       const yOffset = ev.pointerType === 'touch' ? -36 : 0;
       this.updateAimFromPointer(ev.clientX, ev.clientY + yOffset);
     });
 
-    const stopAim = () => {
+    dom.addEventListener('pointerup', (ev) => {
+      if (this.controlMode === 'swipe') {
+        if (ev.pointerId !== this.activeSwipePointerId) return;
+        const now = performance.now();
+        const last = this.swipePoints[this.swipePoints.length - 1];
+        if (last) {
+          const liftDist = Math.hypot(ev.clientX - last.x, ev.clientY - last.y);
+          const liftDt = now - last.t;
+          // Ignore tiny micro-wiggle after an aim-hold pause so release never alters aimed shot
+          if (liftDist >= 2.0 && !(liftDt > 110 && liftDist < 4.5)) {
+            this.swipePoints.push({ x: ev.clientX, y: ev.clientY, t: now });
+          }
+        }
+        const solved = this.evaluateActiveSwipe();
+        const committedPoints = this.swipePoints.slice();
+        this.activeSwipePointerId = null;
+        this.swipePoints = [];
+        this.swipeDirty = false;
+        this.wasNearStar = false;
+
+        if (solved && solved.analysis.valid && this.shotState === 'ready') {
+          this.contact = solved.analysis.contact;
+          this.hud.contactWidget.setState(this.contact);
+          this.aimTarget = solved.aimTarget;
+          this.power = solved.analysis.power;
+          this.hud.setPowerDisplay(this.power);
+          this.swipeOverlay.commitSwipeVisual(
+            committedPoints,
+            solved.analysis.shotStyle,
+            solved.analysis.power
+          );
+          this.executeKick(this.power);
+        } else {
+          this.swipeOverlay.clearActiveSwipe();
+          this.simScene.visualAids.setReticle(this.aimTarget, false);
+          this.simScene.visualAids.setPreviewArc([], false);
+        }
+        return;
+      }
+
       this.draggingAim = false;
-    };
-    dom.addEventListener('pointerup', stopAim);
-    dom.addEventListener('pointercancel', stopAim);
+    });
+
+    dom.addEventListener('pointercancel', (ev) => {
+      if (this.controlMode === 'swipe' && ev.pointerId === this.activeSwipePointerId) {
+        this.cancelSwipe();
+        return;
+      }
+      this.draggingAim = false;
+    });
 
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('resize', this.onResize);
+    window.visualViewport?.addEventListener('resize', this.onResize);
     window.addEventListener('blur', this.onWindowBlur);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
@@ -423,12 +754,14 @@ export class FreeKickController {
   private onWindowBlur = (): void => {
     this.draggingAim = false;
     this.cancelCharge();
+    this.cancelSwipe();
   };
 
   private onVisibilityChange = (): void => {
     if (document.hidden) {
       this.draggingAim = false;
       this.cancelCharge();
+      this.cancelSwipe();
     }
   };
 
@@ -484,6 +817,8 @@ export class FreeKickController {
     const parent = this.simScene.renderer.domElement.parentElement;
     if (!parent) return;
     this.simScene.resize(parent.clientWidth, parent.clientHeight);
+    this.swipeOverlay.resize(parent.clientWidth, parent.clientHeight);
+    this.applyResponsiveFov();
   };
 
   private updateAimFromPointer(clientX: number, clientY: number): void {
@@ -606,6 +941,13 @@ export class FreeKickController {
     const tag = this.classifySpinTag(launch.omega0, launch.launchSpeed, params.aimDir);
     this.hud.contactWidget.setSpinPreview(launch.spinRpm, tag);
 
+    // In Swipe Mode, keep the pitch completely clean until the user starts swiping
+    if (this.controlMode === 'swipe' && this.activeSwipePointerId === null) {
+      this.simScene.visualAids.setReticle(this.aimTarget, false);
+      this.simScene.visualAids.setPreviewArc([], false);
+      return;
+    }
+
     this.simScene.visualAids.setReticle(this.aimTarget, this.shotState === 'ready');
 
     if (this.shotState !== 'ready' || this.lab.previewMode === 'off') {
@@ -691,6 +1033,7 @@ export class FreeKickController {
     this.clearPendingGoalBanner();
     this.lastPostGoalSummary = null;
     this.overlays.hidePostGoalBanner();
+    this.hud.setPostGoalBannerOpen(false);
     this.replay.clear();
     this.simScene.visualAids.clearRibbon();
     this.simScene.visualAids.setPreviewArc([], false);
@@ -701,6 +1044,10 @@ export class FreeKickController {
     this.publishTelemetry();
 
     this.sfx.playKick(launch.launchSpeed, params.footSurface);
+    this.vibrate(powerVal > 0.86 ? 18 : 11);
+    if (this.launchSpeedKmh >= 112) {
+      this.camCtrl.triggerShake(0.075);
+    }
   }
 
   private clearPendingGoalBanner(): void {
@@ -714,7 +1061,9 @@ export class FreeKickController {
     this.clearPendingGoalBanner();
     this.lastPostGoalSummary = null;
     this.overlays.hidePostGoalBanner();
+    this.hud.setPostGoalBannerOpen(false);
     this.charging = false;
+    this.cancelSwipe();
     this.shotState = 'ready';
     this.kickerAnimTime = 0;
     this.replay.stopPlayback();
@@ -771,11 +1120,14 @@ export class FreeKickController {
         }
       } else if (this.mode === 'levels' && this.lastPostGoalSummary && !this.splitSession) {
         this.overlays.showPostGoalBanner(this.lastPostGoalSummary);
+        this.hud.setPostGoalBannerOpen(true);
       }
     } else {
       this.clearPendingGoalBanner();
       this.overlays.hidePostGoalBanner();
+      this.hud.setPostGoalBannerOpen(false);
       this.cancelCharge();
+      this.cancelSwipe();
       this.replay.startPlayback();
       this.hud.setReplayState(true, true);
       this.simScene.visualAids.setReticle(this.aimTarget, false);
@@ -803,6 +1155,7 @@ export class FreeKickController {
   ): void {
     this.clearPendingGoalBanner();
     this.overlays.hidePostGoalBanner();
+    this.hud.setPostGoalBannerOpen(false);
     this.replay.stopPlayback();
     this.charging = false;
 
@@ -855,6 +1208,8 @@ export class FreeKickController {
     };
 
     const idx = SCENARIOS.findIndex((s) => s.id === scenario.id);
+    this.cancelSwipe();
+    this.swipeOverlay.setEnabled(false);
     this.hud.setGameplayVisible(false);
     this.overlays.setSplitSpeed(0.5);
     this.overlays.setSplitCamera('broadcast');
@@ -882,6 +1237,7 @@ export class FreeKickController {
     this.simScene.visualAids.setSplitRibbonActive('none');
     this.overlays.hideSplitOverlay();
     this.hud.setGameplayVisible(true);
+    this.swipeOverlay.setEnabled(this.controlMode === 'swipe');
 
     // Restore visual aid preferences from Lab settings
     this.simScene.visualAids.setForcesVisible(this.lab.showForces);
@@ -915,6 +1271,7 @@ export class FreeKickController {
       this.updatePreKickPreview();
     } else if (this.mode === 'levels' && !wasFromCollection && this.lastPostGoalSummary) {
       this.overlays.showPostGoalBanner(this.lastPostGoalSummary);
+      this.hud.setPostGoalBannerOpen(true);
     }
 
     if (wasFromCollection && reopenCollection) {
@@ -993,6 +1350,7 @@ export class FreeKickController {
 
     this.sfx.playWhistle();
     this.sfx.playGoalCelebration(stars);
+    this.vibrate([16, 45, 28]);
 
     let isNewUnlock = false;
     let isNewBest = false;
@@ -1008,6 +1366,7 @@ export class FreeKickController {
       isNewUnlock = rec.isNewUnlock;
       isNewBest = rec.isNewBest;
       this.hud.setCollectionCount(this.store.getCollectedCount());
+      this.hud.scorebug.setStreak(this.store.getState().currentStreak);
     }
 
     const idx = SCENARIOS.findIndex((s) => s.id === this.activeScenario.id);
@@ -1025,6 +1384,7 @@ export class FreeKickController {
     this.pendingGoalBannerTimer = window.setTimeout(() => {
       if (this.splitSession || this.mode !== 'levels') return;
       this.overlays.showPostGoalBanner(summary);
+      this.hud.setPostGoalBannerOpen(true);
     }, 620);
   }
 
@@ -1045,6 +1405,7 @@ export class FreeKickController {
       this.collidedBeforeGoal = true;
       this.hitWall = true;
       this.sfx.playBodyHit(wallHit.impactSpeed, false);
+      this.vibrate(14);
     }
 
     const keeperHit = resolveGoalkeeperCollisions(this.ball, prevPos, this.keeper);
@@ -1052,6 +1413,7 @@ export class FreeKickController {
       this.collidedBeforeGoal = true;
       this.hitKeeper = true;
       this.sfx.playBodyHit(keeperHit.impactSpeed, true);
+      this.vibrate(16);
     }
 
     const postHit = resolveGoalpostCollisions(this.ball, prevPos);
@@ -1059,6 +1421,8 @@ export class FreeKickController {
       this.collidedBeforeGoal = true;
       this.hitPost = true;
       this.sfx.playPostClang(postHit.impactSpeed);
+      this.vibrate(24);
+      this.camCtrl.triggerShake(0.14);
     }
 
     const groundHit = resolveGroundCollision(this.ball, prevPos, dt, this.env.gravity);
@@ -1089,6 +1453,10 @@ export class FreeKickController {
           this.handleLevelGoalScored(crossPt);
         } else {
           this.sfx.playWhistle();
+          this.vibrate([16, 45, 28]);
+          if (this.controlMode === 'swipe') {
+            this.swipeOverlay.showOutcomeFlash('GOAL!', '#10b981');
+          }
         }
         this.publishTelemetry();
       } else if (
@@ -1104,13 +1472,15 @@ export class FreeKickController {
         else this.outcome = 'MISS';
         if (this.mode === 'levels') {
           this.store.recordMiss();
+          this.hud.scorebug.setStreak(0);
           if (this.hitPost || this.hitKeeper) this.sfx.playCrowdGasp();
         }
+        this.notifySwipeMissOutcome(this.outcome);
         this.publishTelemetry();
       } else if (
         (this.hitKeeper || this.hitWall || this.hitPost) &&
-        this.ball.vel.z > 1.2 &&
-        this.ball.pos.z > 0.3
+        ((this.ball.vel.z > 1.2 && this.ball.pos.z > 0.3) ||
+          (this.ball.vel.z >= -0.35 && this.ball.pos.z > 0.5 && this.ball.flightTime > 0.35))
       ) {
         this.resolvedFlightTimeS = this.ball.flightTime;
         if (this.hitKeeper) this.outcome = 'SAVED';
@@ -1118,8 +1488,10 @@ export class FreeKickController {
         else this.outcome = 'POST';
         if (this.mode === 'levels') {
           this.store.recordMiss();
+          this.hud.scorebug.setStreak(0);
           if (this.hitPost || this.hitKeeper) this.sfx.playCrowdGasp();
         }
+        this.notifySwipeMissOutcome(this.outcome);
         this.publishTelemetry();
       }
     }
@@ -1145,6 +1517,17 @@ export class FreeKickController {
       this.keeper.hitboxes,
       this.net.positions
     );
+  }
+
+  private notifySwipeMissOutcome(outcome: ShotOutcome): void {
+    if (this.controlMode !== 'swipe') return;
+    if (outcome === 'WALL') this.swipeOverlay.showOutcomeFlash('WALL', '#fb7185');
+    else if (outcome === 'SAVED') this.swipeOverlay.showOutcomeFlash('SAVED', '#38bdf8');
+    else if (outcome === 'POST') this.swipeOverlay.showOutcomeFlash('POST!', '#fbbf24');
+    else if (outcome === 'MISS') {
+      const label = this.ball.pos.y > 2.6 && Math.abs(this.ball.pos.x) < 4.5 ? 'OVER' : 'WIDE';
+      this.swipeOverlay.showOutcomeFlash(label, '#cbd5e1');
+    }
   }
 
   private syncSceneEntities(): void {
@@ -1283,7 +1666,24 @@ export class FreeKickController {
       this.camCtrl.update(rawDt, this.spotPos, this.ball.pos, this.ball.vel, false);
     }
 
+    // Evaluate live swipe path at most once per animation frame (silky 60fps on mobile)
+    if (this.controlMode === 'swipe' && this.swipeDirty && this.activeSwipePointerId !== null) {
+      this.swipeDirty = false;
+      this.evaluateActiveSwipe();
+    }
+
     this.simScene.render();
+
+    if (this.controlMode === 'swipe') {
+      const ballScreen = this.simScene.projectWorldToScreen(this.spotPos);
+      this.swipeOverlay.setBallScreenPos(ballScreen.visible ? ballScreen : null);
+      const canSwipeNow =
+        this.shotState === 'ready' &&
+        !this.replay.isPlaying() &&
+        this.camCtrl.getMode() !== 4 &&
+        !this.overlays.isCatalogOpen();
+      this.swipeOverlay.render(rawDt, canSwipeNow);
+    }
   };
 
   dispose(): void {
@@ -1292,6 +1692,7 @@ export class FreeKickController {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('resize', this.onResize);
+    window.visualViewport?.removeEventListener('resize', this.onResize);
     window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.camCtrl.dispose();

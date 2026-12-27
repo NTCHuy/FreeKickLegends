@@ -733,6 +733,56 @@ export class SimulatorScene {
   }
 
   /**
+   * Projects a 3D world-space coordinate into CSS pixel coordinates relative to the viewport.
+   */
+  projectWorldToScreen(pos: Vec3): { x: number; y: number; visible: boolean } {
+    this.camera.updateMatrixWorld();
+    this.tmpA.set(pos.x, pos.y, pos.z);
+    this.tmpA.project(this.camera);
+    const visible = this.tmpA.z >= -1 && this.tmpA.z <= 1;
+    return {
+      x: (this.tmpA.x * 0.5 + 0.5) * this.viewportWidth,
+      y: (-this.tmpA.y * 0.5 + 0.5) * this.viewportHeight,
+      visible,
+    };
+  }
+
+  /**
+   * Projects a 3D point from an explicit virtual camera pose (used when active camera is TV side).
+   */
+  projectWorldFromPose(
+    pos: Vec3,
+    camPos: Vec3,
+    lookAt: Vec3
+  ): { x: number; y: number; visible: boolean } {
+    this.splitCamera.fov = this.camera.fov;
+    this.splitCamera.aspect = this.camera.aspect;
+    this.splitCamera.updateProjectionMatrix();
+    this.splitCamera.position.set(camPos.x, camPos.y, camPos.z);
+    this.splitCamera.lookAt(lookAt.x, lookAt.y, lookAt.z);
+    this.splitCamera.updateMatrixWorld();
+    this.tmpA.set(pos.x, pos.y, pos.z);
+    this.tmpA.project(this.splitCamera);
+    const visible = this.tmpA.z >= -1 && this.tmpA.z <= 1;
+    return {
+      x: (this.tmpA.x * 0.5 + 0.5) * this.viewportWidth,
+      y: (-this.tmpA.y * 0.5 + 0.5) * this.viewportHeight,
+      visible,
+    };
+  }
+
+  /**
+   * Adjusts active perspective camera FOV (e.g. tighter heroic framing in mobile Swipe Mode).
+   */
+  setFov(fovDeg: number): void {
+    const next = clamp(fovDeg, 36, 65);
+    if (Math.abs(this.camera.fov - next) > 0.05) {
+      this.camera.fov = next;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  /**
    * Intersects pointer coordinates with the goal plane (z = 0) for direct tactile aiming.
    */
   raycastGoalPlane(clientX: number, clientY: number): Vec3 | null {

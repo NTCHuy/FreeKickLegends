@@ -61,6 +61,7 @@ export class VisualAids {
 
   // Aim reticle
   private reticleGroup = new THREE.Group();
+  private reticleRingMat: THREE.MeshBasicMaterial;
 
   // Golden Real-Life Goal Star Target + burst particles
   private starGroup = new THREE.Group();
@@ -155,23 +156,24 @@ export class VisualAids {
     this.group.add(this.forceGroup);
 
     // 4. Minimalist aim reticle on goal plane
+    this.reticleRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
     const outerRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.24, 0.29, 32),
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.88,
-        depthWrite: false,
-      })
+      new THREE.RingGeometry(0.25, 0.32, 32),
+      this.reticleRingMat
     );
     const centerDot = new THREE.Mesh(
-      new THREE.CircleGeometry(0.045, 16),
+      new THREE.CircleGeometry(0.055, 16),
       new THREE.MeshBasicMaterial({
         color: 0xf8fafc,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.96,
         depthWrite: false,
       })
     );
@@ -442,9 +444,11 @@ export class VisualAids {
     this.rebuildRibbonBuffers();
   }
 
-  setReticle(pos: Vec3, visible: boolean): void {
+  setReticle(pos: Vec3, visible: boolean, nearStar = false): void {
     this.reticleGroup.visible = visible;
     this.reticleGroup.position.set(pos.x, pos.y, pos.z + 0.04);
+    this.reticleRingMat.color.setHex(nearStar ? 0xfacc15 : 0x38bdf8);
+    this.reticleGroup.scale.setScalar(nearStar ? 1.14 : 1.0);
   }
 
   setPreviewArc(points: Vec3[], visible: boolean): void {

@@ -17,6 +17,7 @@ export interface PlayerProgressState {
   currentStreak: number;
   bestStreak: number;
   lastScenarioId: string | null;
+  controlMode?: 'swipe' | 'pro' | null;
 }
 
 const STORAGE_KEY = 'fk_legends_collection_v1';
@@ -29,6 +30,7 @@ export function createEmptyProgress(): PlayerProgressState {
     currentStreak: 0,
     bestStreak: 0,
     lastScenarioId: null,
+    controlMode: null,
   };
 }
 
@@ -79,6 +81,10 @@ export function parseProgressJson(raw: string | null): PlayerProgressState {
       currentStreak: Number.isFinite(parsed.currentStreak) ? Number(parsed.currentStreak) : 0,
       bestStreak: Number.isFinite(parsed.bestStreak) ? Number(parsed.bestStreak) : 0,
       lastScenarioId: typeof parsed.lastScenarioId === 'string' ? parsed.lastScenarioId : null,
+      controlMode:
+        parsed.controlMode === 'swipe' || parsed.controlMode === 'pro'
+          ? parsed.controlMode
+          : null,
     };
   } catch {
     return createEmptyProgress();
@@ -134,6 +140,17 @@ export class ProgressStore {
 
   setLastScenario(scenarioId: string): void {
     this.state.lastScenarioId = scenarioId;
+    this.save();
+  }
+
+  getSavedControlMode(): 'swipe' | 'pro' | null {
+    return this.state.controlMode === 'swipe' || this.state.controlMode === 'pro'
+      ? this.state.controlMode
+      : null;
+  }
+
+  setSavedControlMode(mode: 'swipe' | 'pro'): void {
+    this.state.controlMode = mode;
     this.save();
   }
 

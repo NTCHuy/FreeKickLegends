@@ -15,10 +15,14 @@ export class CameraController {
   readonly camera: THREE.PerspectiveCamera;
   readonly orbit: OrbitControls;
   private mode: CameraMode = 1;
+  private swipeFraming = false;
+  private shakeIntensity = 0;
+  private shakeTime = 0;
 
   private readonly targetPos = new THREE.Vector3();
   private readonly targetLook = new THREE.Vector3();
   private readonly smoothLook = new THREE.Vector3(0, 1.4, 0);
+  private readonly basePos = new THREE.Vector3();
 
   constructor(camera: THREE.PerspectiveCamera, domElement: HTMLElement) {
     this.camera = camera;
@@ -35,6 +39,18 @@ export class CameraController {
     return this.mode;
   }
 
+  setSwipeFraming(enabled: boolean): void {
+    this.swipeFraming = enabled;
+  }
+
+  /**
+   * Brief, subtle camera impulse on crossbar/post clang or 115+ km/h strike.
+   */
+  triggerShake(intensity: number): void {
+    this.shakeIntensity = Math.max(this.shakeIntensity, clamp(intensity, 0.02, 0.24));
+    this.shakeTime = 0;
+  }
+
   setMode(mode: CameraMode, spotPos: Vec3, ballPos: Vec3): void {
     this.mode = mode;
     this.orbit.enabled = mode === 4;
@@ -46,13 +62,17 @@ export class CameraController {
       this.snapBehindBall(spotPos);
     } else if (mode === 2) {
       const side = spotPos.x >= 0 ? -1 : 1;
-      this.camera.position.set(side * 19.5, 6.2, spotPos.z * 0.52);
+      this.basePos.set(side * 19.5, 6.2, spotPos.z * 0.52);
+      this.camera.position.copy(this.basePos);
       this.smoothLook.set(spotPos.x * 0.35, 1.5, spotPos.z * 0.35);
       this.camera.lookAt(this.smoothLook);
+      this.camera.updateMatrixWorld();
     } else if (mode === 3) {
-      this.camera.position.set(ballPos.x, ballPos.y + 1.8, ballPos.z + 5.2);
+      this.basePos.set(ballPos.x, ballPos.y + 1.8, ballPos.z + 5.2);
+      this.camera.position.copy(this.basePos);
       this.smoothLook.set(ballPos.x * 0.5, 1.3, Math.min(0, ballPos.z - 6));
       this.camera.lookAt(this.smoothLook);
+      this.camera.updateMatrixWorld();
     }
   }
 
@@ -66,6 +86,16 @@ export class CameraController {
     const dx = spotPos.x;
     const dz = spotPos.z;
     const dist = Math.hypot(dx, dz) || 1;
+    if (this.swipeFraming) {
+      // Heroic mobile framing: ball comfortably in lower thumb zone, goal large & centered
+      return {
+        ux: dx / dist,
+        uz: dz / dist,
+        backDist: 6.1,
+        camY: 1.92,
+        lookY: clamp(1.65 + (dist - 20) * 0.045, 1.65, 2.35),
+      };
+    }
     return {
       ux: dx / dist,
       uz: dz / dist,
@@ -79,9 +109,22 @@ export class CameraController {
     // Direction from goal center to ball spot so camera sits directly behind kicker line
     const { ux, uz, backDist, camY, lookY } = this.computeBehindBallFraming(spotPos);
 
-    this.camera.position.set(spotPos.x + ux * backDist, camY, spotPos.z + uz * backDist);
+    this.basePos.set(spotPos.x + ux * backDist, camY, spotPos.z + uz * backDist);
+    this.camera.position.copy(this.basePos);
     this.smoothLook.set(0, lookY, 0);
     this.camera.lookAt(this.smoothLook);
+    this.camera.updateMatrixWorld();
+  }
+
+  /**
+   * Returns the behind-ball camera pose (used as fallback projection for Swipe Mode in TV view).
+   */
+  getBehindBallPose(spotPos: Vec3): { pos: Vec3; lookAt: Vec3 } {
+    const { ux, uz, backDist, camY, lookY } = this.computeBehindBallFraming(spotPos);
+    return {
+      pos: { x: spotPos.x + ux * backDist, y: camY, z: spotPos.z + uz * backDist },
+      lookAt: { x: 0, y: lookY, z: 0 },
+    };
   }
 
   update(
@@ -149,8 +192,23 @@ export class CameraController {
       );
     }
 
-    this.camera.position.lerp(this.targetPos, lerpRate);
+    if (this.basePos.lengthSq() < 1e-4) {
+      this.basePos.copy(this.camera.position);
+    }
+    this.basePos.lerp(this.targetPos, lerpRate);
     this.smoothLook.lerp(this.targetLook, lerpRate);
+    this.camera.position.copy(this.basePos);
+
+    if (this.shakeIntensity > 0.002) {
+      this.shakeTime += dt;
+      const ox = Math.sin(this.shakeTime * 54) * this.shakeIntensity;
+      const oy = Math.cos(this.shakeTime * 67) * this.shakeIntensity * 0.72;
+      this.camera.position.x += ox;
+      this.camera.position.y += oy;
+      this.shakeIntensity *= Math.exp(-dt * 14);
+      if (this.shakeIntensity < 0.002) this.shakeIntensity = 0;
+    }
+
     this.camera.lookAt(this.smoothLook);
   }
 
