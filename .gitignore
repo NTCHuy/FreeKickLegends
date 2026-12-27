@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-apk/
+android/build-cli/
+android/app/src/main/assets/www/
+android/.gradle/
+android/build/
+android/app/build/
+android/debug.keystore
+android/release.keystore
+*.keystore
+*.jks
+*.apk
+.DS_Store
